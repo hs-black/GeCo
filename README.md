@@ -107,8 +107,8 @@ python geco.py mode=inference task_suite=libero_goal \
 Inference runs the optimization-based action generator from
 Algorithm 1: at each planning call the policy refines the action chunk under
 the stationary field $f_\theta(\cdot, z_t)$ until $\|f_\theta\|_2 < \tau_\text{opt}$
-or the maximum step budget is reached. Convergence statistics (NFE per call,
-final residual norm, etc.) are logged for later analysis.
+or the maximum step budget is reached. Evaluation reports task success rate and mean refinement steps per planning call,
+for each task and for the suite overall.
 
 ### Adaptive inference knobs
 
@@ -119,7 +119,7 @@ The relevant Hydra blocks live in `conf/config.yaml`:
 | `sampler_config`    | Optimizer used to follow $f_\theta$ (GD by default)      |
 | `scheduler_config`  | Step-size schedule $\{\eta_k\}$ during refinement        |
 | `stopper_config`    | Convergence threshold $\tau_\text{opt}$ for early exit   |
-| `detector_config`   | Residual-norm OOD detector (Section 3.4 / Appendix C.7)  |
+| `detector_config`   | Optional sampling diagnostics (disabled by default)  |
 
 For a policy trained on LIBERO-Long (suite ID `libero_10`), evaluate with a 20-step budget and a convergence threshold of 0.4:
 

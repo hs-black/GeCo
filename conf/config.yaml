@@ -83,5 +83,5 @@ stopper_config:
 
 # Optional OOD detector that monitors the residual norm during refinement.
 detector_config:
-  name: grad_norm
+  name: "null"
   threshold: 0.5

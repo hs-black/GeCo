@@ -1,6 +1,8 @@
 """GeCO time-unconditional flow-matching policy Lightning module."""
 from __future__ import annotations
 
+from contextlib import closing
+from functools import partial
 from typing import Any, Dict, Optional, Union
 import cleandiffuser.env.libero
 import gym
@@ -20,6 +22,7 @@ from policy.geco_step_schedulers import create_step_scheduler
 from policy.geco_stoppers import create_stopper
 from policy.observation import build_observation_transforms, process_observation
 from utils import T5LanguageEncoder
+from .rollout import run_episode
 
 
 class GeCOModel(DiffusionModel):
@@ -254,93 +257,47 @@ class GeCOModel(DiffusionModel):
             max_episode_steps=context["max_episode_steps"],
         )
 
-        t5_language_encoder = T5LanguageEncoder(
-            pretrained_model_name_or_path=context["t5_model"],
-            max_length=32,
-            device=device,
-        )
-        lang_emb, lang_mask = t5_language_encoder([env.task_description])
-
-        normalizer = context["normalizer"]
-        img_norm, center_crop = build_observation_transforms(context["norm_params"])
-
-        prior = torch.zeros((1, context["Ta"], context["act_dim"]), device=device)
-
-        success: list[bool] = []
-        avg_steps_records: list[float] = []
-
         training_mode = self.training
-        self.eval()
-
-        with torch.no_grad():
-            for init_state_id in range(env.num_init_states):
-                dummy_steps = 0
-                obs, all_done, all_rew = env.reset(init_state_id=init_state_id), False, 0
-
-                image, image_ego = process_observation(
-                    obs,
-                    device=device,
-                    To=context["To"],
-                    img_norm=img_norm,
-                    center_crop=center_crop,
+        successes = []
+        episode_avg_steps = []
+        try:
+            with closing(env), torch.no_grad():
+                self.eval()
+                encoder = T5LanguageEncoder(context["t5_model"], max_length=32, device=device)
+                language = encoder([env.task_description])
+                norm, crop = build_observation_transforms(context["norm_params"])
+                observe = partial(process_observation, device=device, To=context["To"], img_norm=norm, center_crop=crop)
+                sample = partial(
+                    self.sample,
+                    use_ema=True,
+                    temperature=context["temperature"],
+                    sampler_config=context["sampler_config"],
+                    scheduler_config=context["scheduler_config"],
+                    stopper_config=context["stopper_config"],
+                    detector_config=context.get("detector_config"),
                 )
-                image = torch.cat([image, image_ego], dim=1)
-
-                episode_avg_steps: list[float] = []
-
-                while not np.all(all_done):
-                    act, log = self.sample(
+                prior = torch.zeros((1, context["Ta"], context["act_dim"]), device=device)
+                for init_state_id in range(env.num_init_states):
+                    success, steps, calls = run_episode(
+                        env,
+                        init_state_id,
+                        sample,
+                        observe,
+                        context["normalizer"]["action"].unnormalize,
                         prior,
-                        condition_cfg={
-                            "image": image,
-                            "language_embedding": lang_emb,
-                            "language_mask": lang_mask,
-                        },
-                        use_ema=True,
-                        temperature=context["temperature"],
-                        sampler_config=context["sampler_config"],
-                        stopper_config=context["stopper_config"],
-                        detector_config=context.get("detector_config"),
+                        language,
+                        num_act_exec=context["num_act_exec"],
+                        num_dummy_steps=context["num_dummy_steps"],
+                        To=context["To"],
                     )
-                    episode_avg_steps.append(log.get("avg_steps", 0.0))
-                    act = normalizer["action"].unnormalize(act.cpu().numpy())
-
-                    if dummy_steps < context["num_dummy_steps"]:
-                        act = np.zeros((1, context["num_act_exec"], context["act_dim"]), dtype=np.float32)
-                        dummy_steps += 1
-
-                    for i in range(context["num_act_exec"]):
-                        next_obs, rew, done, _ = env.step(act[0, i])
-                        all_done = np.logical_or(all_done, done)
-                        all_rew += rew
-
-                        if i >= context["num_act_exec"] - context["To"]:
-                            this_image, this_image_ego = process_observation(
-                                next_obs,
-                                device=device,
-                                To=context["To"],
-                                img_norm=img_norm,
-                                center_crop=center_crop,
-                            )
-                            image[:, i - context["num_act_exec"] + context["To"]] = this_image[:, 0]
-                            image[:, i - context["num_act_exec"] + context["To"] * 2] = this_image_ego[:, 0]
-
-                        if np.all(all_done):
-                            break
-
-                success.append(bool(all_rew))
-                if episode_avg_steps:
-                    avg_steps_records.append(np.mean(episode_avg_steps))
-
-        success_rate = float(np.sum(success) / env.num_init_states) if env.num_init_states > 0 else 0.0
-        avg_sampling_steps = float(np.mean(avg_steps_records)) if avg_steps_records else 0.0
-
-        self.train(training_mode)
-        env.close()
+                    successes.append(success)
+                    episode_avg_steps.append(steps / calls)
+        finally:
+            self.train(training_mode)
 
         return {
-            "validation/success_rate": success_rate,
-            "validation/avg_sampling_steps": avg_sampling_steps,
+            "validation/success_rate": float(np.mean(successes)) if successes else 0.0,
+            "validation/avg_sampling_steps": float(np.mean(episode_avg_steps)) if episode_avg_steps else 0.0,
         }
 
     def on_validation_epoch_end(self) -> None:
