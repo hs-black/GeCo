@@ -1,0 +1,87 @@
+defaults:
+  - _self_
+
+mode: inference
+seed: 0
+task_suite: libero_goal
+task_id: 0
+devices: [0]
+
+policy:
+  per_action_noise: false
+
+paths:
+  dataset_root: /path/to/libero
+  save_root: ./models
+
+pretrained:
+  t5: google-t5/t5-base
+  vit: facebook/dinov2-base
+
+training:
+  steps: 30000
+  checkpoint_interval: 2500
+  dataloader:
+    batch_size: 256
+    num_workers: 8
+    shuffle: true
+    persistent_workers: true
+  precision: bf16-mixed
+  strategy: ddp_find_unused_parameters_true
+  accumulate_grad_batches: 1
+
+constants:
+  To: 1
+  Ta: 16
+  num_act_exec: 8
+  norm_params: [0.5, 0.5, 0.5]
+
+wandb:
+  enabled: true
+  project: geco
+  entity: null
+  group: null
+  job_type: ${mode}
+  name: null
+  tags: []
+  mode: online
+  log_model: false
+
+inference:
+  ckpt_file: step=30000.ckpt
+  normalizer_file: null
+  max_init_states: null
+  max_workers: 1
+  temperature: 1.0
+  task_ids: "all"
+  num_dummy_steps: 2
+
+# ----------------------------- GeCO inference -----------------------------
+# Sampler used to follow the stationary velocity field f_theta during action
+# refinement. Plain gradient descent is the default; alternatives (Adam, NGD,
+# Newton, Muon, BFGS, L-BFGS, SVRG) are available in policy/geco_samplers.
+sampler_config:
+  name: gd
+
+# Step-size schedule used during refinement. The custom schedule below matches
+# the step sizes reported in Appendix C.3 of the paper.
+scheduler_config:
+  name: custom
+  params:
+    steps: 20
+    stepsize_list:
+      [0.1, 0.05, 0.05, 0.05,
+       0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02,
+       0.01, 0.01, 0.01, 0.01, 0.01, 0.01, 0.01, 0.01, 0.01, 0.01, 0.01, 0.01,
+       0.01, 0.01, 0.01, 0.01]
+
+# Convergence-based early stopping: terminate refinement once
+# ||f_theta(a_k, s)||_2 < gmin.
+stopper_config:
+  name: norm
+  gmin: 0.4
+
+# Optional OOD detector that monitors the residual norm during refinement.
+detector_config:
+  name: grad_norm
+  threshold: 0.5
